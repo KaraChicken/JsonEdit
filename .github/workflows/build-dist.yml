@@ -2,9 +2,8 @@ name: Build and Publish dist Branch
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches-ignore:
+      - dist
   workflow_dispatch:
 
 permissions:
@@ -60,8 +59,9 @@ jobs:
             -name "package-lock.json" -o \
             -name "tsconfig.json" -o \
             -name "vite.config.*" -o \
-            -name ".env*" \
-          \) -o -name ".*")
+            -name ".env*" -o \
+            -name ".*" \
+          \))
 
           if [ -n "$INVALID_FILES" ]; then
             echo "Error: Non-static or disallowed files found in dist/:"
@@ -96,14 +96,57 @@ jobs:
             exit 1
           fi
 
-      - name: Push strictly compiled static files to dist branch
+      - name: Check, prepare, and publish compiled static files to dist branch
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cd dist
-          git init -b dist
+          STAGE_DIR="${RUNNER_TEMP:-/tmp}/dist-publish"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+
+          SERVER_HOST="${GITHUB_SERVER_URL#https://}"
+          REMOTE_URL="https://x-access-token:${GITHUB_TOKEN}@${SERVER_HOST}/${GITHUB_REPOSITORY}.git"
+
+          # 1. 檢查遠端是否已有 dist 分支
+          LS_STATUS=0
+          git ls-remote --exit-code --heads "$REMOTE_URL" dist >/dev/null 2>&1 || LS_STATUS=$?
+
+          if [ "$LS_STATUS" -eq 0 ]; then
+            echo "偵測到現有 dist 分支，切換並檢查分支內容..."
+            git clone --branch dist --single-branch --depth 1 "$REMOTE_URL" "$STAGE_DIR"
+            cd "$STAGE_DIR"
+
+            # 2. 檢查分支內是否有其他檔案（排除 .git 目錄）
+            EXISTING_FILES=$(find . -mindepth 1 -maxdepth 1 ! -name '.git')
+            if [ -n "$EXISTING_FILES" ]; then
+              echo "現有 dist 分支含有其他檔案，先清空所有檔案再放置編譯後的靜態檔案..."
+              git rm -rf --ignore-unmatch . >/dev/null 2>&1 || true
+              find . -mindepth 1 -maxdepth 1 ! -name '.git' -exec rm -rf {} +
+            else
+              echo "現有 dist 分支為空，直接放置編譯後的靜態檔案..."
+            fi
+          elif [ "$LS_STATUS" -eq 2 ]; then
+            echo "遠端尚無 dist 分支，建立新的 dist 分支..."
+            git init -b dist "$STAGE_DIR"
+            cd "$STAGE_DIR"
+          else
+            echo "Error: 無法查詢遠端 dist 分支狀態（exit code: ${LS_STATUS}），請檢查 Repository Actions 權限設定。"
+            exit "$LS_STATUS"
+          fi
+
+          # 3. 放置編譯後的靜態檔案（僅複製 dist/ 編譯產物，不含任何隱藏檔）
+          cp -R "${GITHUB_WORKSPACE}/dist/." "$STAGE_DIR/"
+          find "$STAGE_DIR" -mindepth 1 -maxdepth 1 -name '.*' ! -name '.git' -exec rm -rf {} +
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add --all
-          git commit -m "chore(dist): publish compiled static build from ${{ github.sha }}"
-          git push --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git" dist:dist
+
+          if git diff --cached --quiet; then
+            echo "編譯後的靜態檔案與現有 dist 分支完全一致，無需重複提交。"
+            exit 0
+          fi
+
+          git commit -m "chore(dist): publish compiled static build from ${GITHUB_SHA}"
+          git push "$REMOTE_URL" HEAD:refs/heads/dist
+
