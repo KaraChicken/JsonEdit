@@ -1,0 +1,109 @@
+name: Build and Publish dist Branch
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-dist-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-publish-dist:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source branch
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Type check
+        run: npm run lint
+
+      - name: Build static assets
+        run: npm run build
+
+      - name: Verify dist contains only compiled static files
+        run: |
+          if [ ! -f dist/index.html ]; then
+            echo "Error: dist/index.html not found."
+            exit 1
+          fi
+
+          # Reject any source, config, env, script, or hidden files inside dist/
+          INVALID_FILES=$(find dist -type f \( \
+            -name "*.ts" -o \
+            -name "*.tsx" -o \
+            -name "*.jsx" -o \
+            -name "*.md" -o \
+            -name "*.yml" -o \
+            -name "*.yaml" -o \
+            -name "package.json" -o \
+            -name "package-lock.json" -o \
+            -name "tsconfig.json" -o \
+            -name "vite.config.*" -o \
+            -name ".env*" \
+          \) -o -name ".*")
+
+          if [ -n "$INVALID_FILES" ]; then
+            echo "Error: Non-static or disallowed files found in dist/:"
+            echo "$INVALID_FILES"
+            exit 1
+          fi
+
+          # Allowlist check for compiled static file extensions
+          UNEXPECTED_EXT=$(find dist -type f ! \( \
+            -name "*.html" -o \
+            -name "*.js" -o \
+            -name "*.mjs" -o \
+            -name "*.css" -o \
+            -name "*.svg" -o \
+            -name "*.png" -o \
+            -name "*.jpg" -o \
+            -name "*.jpeg" -o \
+            -name "*.webp" -o \
+            -name "*.gif" -o \
+            -name "*.ico" -o \
+            -name "*.woff" -o \
+            -name "*.woff2" -o \
+            -name "*.ttf" -o \
+            -name "*.json" -o \
+            -name "*.txt" -o \
+            -name "*.map" \
+          \))
+
+          if [ -n "$UNEXPECTED_EXT" ]; then
+            echo "Error: Unexpected file types found in dist/:"
+            echo "$UNEXPECTED_EXT"
+            exit 1
+          fi
+
+      - name: Push strictly compiled static files to dist branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd dist
+          git init -b dist
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add --all
+          git commit -m "chore(dist): publish compiled static build from ${{ github.sha }}"
+          git push --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git" dist:dist
