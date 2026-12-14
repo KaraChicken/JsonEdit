@@ -1,0 +1,6 @@
+{
+  "name": "JSON 檢視與編輯器",
+  "description": "支援即時編輯、Key/Value 語法高亮、互動樹狀檢視與檔案下載的 JSON 格式工具。",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
