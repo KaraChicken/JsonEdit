@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-dist-${{ github.ref }}
+  group: build-dist-publish
   cancel-in-progress: true
 
 jobs:
@@ -26,19 +26,24 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
       - name: Install dependencies
         run: |
-          if [ -f package-lock.json ]; then
+          if [ -f bun.lock ] || [ -f bun.lockb ]; then
+            bun install --frozen-lockfile || bun install
+          elif [ -f package-lock.json ]; then
             npm ci
           else
-            npm install
+            npm install --legacy-peer-deps
           fi
 
       - name: Type check
-        run: npm run lint
+        run: bun run lint
 
       - name: Build static assets
-        run: npm run build
+        run: bun run build
 
       - name: Verify dist contains only compiled static files
         run: |
@@ -104,7 +109,7 @@ jobs:
           rm -rf "$STAGE_DIR"
           mkdir -p "$STAGE_DIR"
 
-          SERVER_HOST="${GITHUB_SERVER_URL#https://}"
+          SERVER_HOST="${GITHUB_SERVER_URL#*://}"
           REMOTE_URL="https://x-access-token:${GITHUB_TOKEN}@${SERVER_HOST}/${GITHUB_REPOSITORY}.git"
 
           # 1. 檢查遠端是否已有 dist 分支
@@ -148,5 +153,8 @@ jobs:
           fi
 
           git commit -m "chore(dist): publish compiled static build from ${GITHUB_SHA}"
-          git push "$REMOTE_URL" HEAD:refs/heads/dist
+          if ! git push "$REMOTE_URL" HEAD:refs/heads/dist; then
+            echo "Error: 推送至 dist 分支失敗。請確認 Settings > Actions > General 已啟用 Read and write permissions，且 dist 分支未設定阻擋 Actions 寫入的保護規則。"
+            exit 1
+          fi
 
